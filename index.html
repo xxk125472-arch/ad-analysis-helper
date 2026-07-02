@@ -1,0 +1,1211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>信息流投放 ROI 分析助手 V2</title>
+  <!--
+    使用方式：
+    1. 将本文件后缀从 .txt 改成 .html，建议命名为 index.html。
+    2. 上传到 GitHub 仓库根目录，开启 GitHub Pages。
+    3. 直接在浏览器中上传系统导出的 xlsx / xls / csv 报表。
+
+    本版本针对实际去敏报表做了兼容：
+    - 日期字段支持 20260625~20260701 这类区间格式；
+    - 读取 Excel 时不再依赖 SheetJS 默认 JSON 表头识别，而是先读取二维数组，再自动寻找表头行；
+    - “三连投放总消耗(毫分)”虽然字段名含毫分，但实际报表里常已按金额展示，因此默认按报表展示值计算；
+    - 报告导出为 Word 兼容 .doc，正文采用宋体小四、黑色、正式报告排版。
+  -->
+
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+
+  <style>
+    :root {
+      --bg: #f5f5f7;
+      --surface: rgba(255, 255, 255, 0.82);
+      --surface-solid: #ffffff;
+      --text: #1d1d1f;
+      --muted: #6e6e73;
+      --subtle: #86868b;
+      --border: rgba(0, 0, 0, 0.08);
+      --accent: #0071e3;
+      --good: #1d9a5f;
+      --warn: #b46b00;
+      --bad: #c1362c;
+      --shadow: 0 24px 70px rgba(0, 0, 0, 0.08);
+      --radius-xl: 28px;
+      --radius-lg: 20px;
+      --radius-md: 14px;
+      --max-width: 1200px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Microsoft YaHei", Arial, sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 10% 8%, rgba(0, 113, 227, 0.15), transparent 30%),
+        radial-gradient(circle at 88% 14%, rgba(52, 199, 89, 0.12), transparent 26%),
+        linear-gradient(180deg, #fbfbfd 0%, var(--bg) 48%, #ffffff 100%);
+    }
+
+    .shell { width: min(var(--max-width), calc(100% - 36px)); margin: 0 auto; }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      background: rgba(245, 245, 247, 0.72);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner { height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand-mark {
+      width: 32px; height: 32px; border-radius: 10px;
+      background: linear-gradient(145deg, #111827, #3b82f6 60%, #7dd3fc);
+      box-shadow: 0 10px 28px rgba(0, 113, 227, 0.18);
+    }
+    .nav-actions { display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 13px; }
+    .nav-actions span { padding: 7px 10px; border-radius: 999px; background: rgba(255,255,255,0.72); border: 1px solid var(--border); }
+
+    .hero { padding: 74px 0 38px; text-align: center; }
+    .hero h1 { margin: 0 auto; max-width: 900px; font-size: clamp(38px, 7vw, 76px); line-height: 0.98; letter-spacing: -0.072em; font-weight: 760; }
+    .hero p { margin: 24px auto 0; max-width: 800px; font-size: clamp(16px, 2.2vw, 21px); line-height: 1.56; letter-spacing: -0.02em; color: var(--muted); }
+
+    .grid { display: grid; grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr); gap: 22px; align-items: start; padding-bottom: 70px; }
+    .panel { background: var(--surface); border: 1px solid rgba(255,255,255,0.78); border-radius: var(--radius-xl); box-shadow: var(--shadow); backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px); overflow: hidden; }
+    .panel-header { padding: 24px 26px 16px; border-bottom: 1px solid var(--border); }
+    .panel-header h2 { margin: 0; font-size: 24px; letter-spacing: -0.04em; line-height: 1.15; }
+    .panel-header p { margin: 10px 0 0; color: var(--muted); line-height: 1.6; font-size: 14px; }
+    .panel-body { padding: 24px 26px 26px; }
+
+    .upload-area {
+      position: relative; min-height: 220px; border: 1.5px dashed rgba(0,113,227,0.28); border-radius: 24px;
+      background: linear-gradient(180deg, rgba(255,255,255,0.92), rgba(255,255,255,0.62)), radial-gradient(circle at 50% 0%, rgba(0,113,227,0.12), transparent 56%);
+      display: grid; place-items: center; text-align: center; padding: 28px; transition: 160ms ease; cursor: pointer;
+    }
+    .upload-area:hover, .upload-area.dragover { transform: translateY(-2px); border-color: rgba(0,113,227,0.62); box-shadow: 0 16px 40px rgba(0,113,227,0.10); }
+    .upload-area input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+    .upload-icon { width: 56px; height: 56px; margin: 0 auto 18px; border-radius: 18px; background: #f5f5f7; display: grid; place-items: center; color: var(--accent); font-size: 26px; }
+    .upload-title { font-size: 18px; font-weight: 700; margin-bottom: 8px; }
+    .upload-subtitle { color: var(--muted); font-size: 14px; line-height: 1.55; }
+
+    .control-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 18px; }
+    .field label { display: block; margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+    .field select, .field input { width: 100%; height: 42px; border: 1px solid var(--border); border-radius: 13px; background: rgba(255,255,255,0.82); padding: 0 12px; color: var(--text); outline: none; }
+    .field small { display: block; margin-top: 6px; color: var(--subtle); line-height: 1.5; }
+
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+    button { appearance: none; border: none; cursor: pointer; font-family: inherit; }
+    .btn-primary, .btn-secondary {
+      min-height: 42px; padding: 0 16px; border-radius: 999px; font-weight: 650; transition: 160ms ease;
+    }
+    .btn-primary { background: var(--accent); color: #fff; box-shadow: 0 10px 24px rgba(0,113,227,0.20); }
+    .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 14px 30px rgba(0,113,227,0.24); }
+    .btn-primary:disabled { background: #c7c7cc; box-shadow: none; cursor: not-allowed; transform: none; }
+    .btn-secondary { background: rgba(255,255,255,0.82); border: 1px solid var(--border); color: var(--text); }
+
+    .status { margin-top: 18px; padding: 14px 15px; border-radius: 16px; background: rgba(255,255,255,0.74); border: 1px solid var(--border); color: var(--muted); line-height: 1.6; font-size: 13px; white-space: pre-line; }
+    .debug { display: none; margin-top: 12px; padding: 12px; border-radius: 14px; background: #fff; border: 1px solid var(--border); color: var(--muted); font-size: 12px; line-height: 1.6; max-height: 160px; overflow: auto; }
+
+    .tips { margin-top: 20px; display: grid; gap: 10px; }
+    .tip { display: grid; grid-template-columns: 24px 1fr; gap: 10px; padding: 12px; border-radius: 16px; background: rgba(255,255,255,0.58); border: 1px solid var(--border); color: var(--muted); font-size: 13px; line-height: 1.6; }
+    .tip strong { color: var(--text); }
+
+    .empty-state { min-height: 410px; display: grid; place-items: center; text-align: center; color: var(--muted); padding: 42px 20px; }
+    .empty-state .circle { width: 78px; height: 78px; margin: 0 auto 18px; border-radius: 26px; background: linear-gradient(145deg, rgba(0,113,227,0.12), rgba(52,199,89,0.12)); display: grid; place-items: center; font-size: 34px; }
+
+    .analysis-state { display: none; }
+    .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+    .metric { padding: 16px; border-radius: 18px; background: rgba(255,255,255,0.78); border: 1px solid var(--border); }
+    .metric .label { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+    .metric .value { font-size: 22px; font-weight: 760; letter-spacing: -0.035em; }
+    .metric .note { margin-top: 6px; color: var(--subtle); font-size: 12px; line-height: 1.45; }
+
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 16px; }
+    .tab { padding: 9px 12px; border-radius: 999px; background: rgba(255,255,255,0.78); border: 1px solid var(--border); font-size: 13px; color: var(--muted); }
+    .tab.active { color: var(--accent); border-color: rgba(0,113,227,0.30); background: rgba(0,113,227,0.08); }
+
+    .chart-card { margin-top: 14px; padding: 18px; border-radius: 22px; background: rgba(255,255,255,0.78); border: 1px solid var(--border); }
+    .chart-card h3 { margin: 0 0 12px; font-size: 16px; letter-spacing: -0.02em; }
+    .chart-wrap { position: relative; height: 280px; }
+
+    .warning-list { margin-top: 16px; display: grid; gap: 9px; }
+    .warning { padding: 11px 12px; border-radius: 14px; background: rgba(255,149,0,0.08); border: 1px solid rgba(255,149,0,0.18); color: #744600; font-size: 13px; line-height: 1.55; }
+
+    .report-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 18px 0 14px; }
+    .report-preview {
+      margin-top: 10px; max-height: 560px; overflow: auto; background: #fff; border: 1px solid var(--border); border-radius: 18px; padding: 24px;
+      color: #000; font-family: SimSun, "宋体", serif; font-size: 14px; line-height: 1.75;
+    }
+    .report-preview h1 { text-align: center; font-family: SimHei, "黑体", sans-serif; font-size: 22px; margin: 0 0 18px; }
+    .report-preview h2 { font-family: SimHei, "黑体", sans-serif; font-size: 17px; margin: 18px 0 8px; }
+    .report-preview p { text-indent: 2em; text-align: justify; margin: 0 0 9px; }
+    .report-preview table { width: 100%; border-collapse: collapse; margin: 8px auto 14px; font-size: 13px; }
+    .report-preview th, .report-preview td { border: 1px solid #000; padding: 6px 7px; text-align: center; color: #000; }
+    .report-preview th { font-weight: 700; background: #f2f2f2; }
+    .report-preview ul { margin: 4px 0 12px 24px; padding: 0; }
+    .report-preview li { margin: 4px 0; }
+    .report-preview .caption { text-align: center; font-family: KaiTi, "楷体", serif; font-size: 14px; margin: 6px 0 8px; }
+    .report-preview img { display: block; max-width: 100%; margin: 0 auto; }
+
+    @media (max-width: 960px) {
+      .grid { grid-template-columns: 1fr; }
+      .metrics { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 560px) {
+      .shell { width: min(100% - 22px, var(--max-width)); }
+      .topbar-inner { height: auto; padding: 12px 0; align-items: flex-start; flex-direction: column; }
+      .nav-actions { flex-wrap: wrap; }
+      .hero { padding: 44px 0 24px; }
+      .control-grid { grid-template-columns: 1fr; }
+      .metrics { grid-template-columns: 1fr; }
+      .panel-body, .panel-header { padding-left: 18px; padding-right: 18px; }
+      .chart-wrap { height: 250px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <div class="brand"><div class="brand-mark"></div><span>信息流投放 ROI 分析助手</span></div>
+      <div class="nav-actions"><span>本地读取</span><span>自动清洗</span><span>Word 报告</span></div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="hero">
+      <h1>把历史报表变成一份能直接汇报的投放复盘。</h1>
+      <p>上传账号历史投放数据，自动完成字段识别、数据清洗、ROI 建模预测、图表生成和调整建议。分析过程只在浏览器本地运行。</p>
+    </section>
+
+    <section class="grid">
+      <div class="panel">
+        <div class="panel-header">
+          <h2>导入 Excel / CSV 文件</h2>
+          <p>支持系统导出的 .xlsx、.xls、.csv。已兼容“20260625~20260701”日期区间与中文表头。</p>
+        </div>
+        <div class="panel-body">
+          <label class="upload-area" id="uploadArea">
+            <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" />
+            <div>
+              <div class="upload-icon">↑</div>
+              <div class="upload-title">拖拽文件到这里，或点击选择文件</div>
+              <div class="upload-subtitle">建议使用“按账号/计划维度导出”的历史报表，字段越完整，结论越稳。</div>
+            </div>
+          </label>
+
+          <div class="control-grid">
+            <div class="field">
+              <label for="costMode">消耗单位处理</label>
+              <select id="costMode">
+                <option value="display" selected>按报表展示金额计算（推荐）</option>
+                <option value="preferGross">优先整体实收，三连消耗自动判断</option>
+                <option value="triMilli">仅三连消耗按“毫分 ÷ 100000”换算</option>
+              </select>
+              <small>实际去敏报表中，三连消耗与实收消耗接近，且能直接对应 CPM，因此默认不再强制除以 100000。</small>
+            </div>
+            <div class="field">
+              <label for="targetRoi">目标 / 保本 ROI</label>
+              <input id="targetRoi" type="number" step="0.01" value="0.80" min="0" />
+              <small>建议填部门口径或项目保本线。没有明确口径时，可先用 0.80 做初步判断。</small>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button class="btn-primary" id="analyzeBtn" disabled>开始分析</button>
+            <button class="btn-secondary" id="demoBtn">载入演示数据</button>
+          </div>
+          <div class="status" id="statusBox">等待上传文件。</div>
+          <div class="debug" id="debugBox"></div>
+
+          <div class="tips">
+            <div class="tip"><span>1</span><div><strong>读取失败时：</strong>本版本会显示识别到的表头行与缺失字段，方便排查导出格式。</div></div>
+            <div class="tip"><span>2</span><div><strong>报告口径：</strong>主指标为“激活24小时内混合变现 ROI”，同时结合 CTR、CPC、CPM、播放率和计划层级表现给出调整建议。</div></div>
+            <div class="tip"><span>3</span><div><strong>适用场景：</strong>更适合日常复盘、给带教看分析思路、快速判断哪些计划该放量、观察或控量。</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>查看分析报告文档</h2>
+          <p>分析完成后，可预览正式报告，并下载 Word 兼容文档。</p>
+        </div>
+        <div class="panel-body" id="reportPanelBody">
+          <div class="empty-state" id="emptyState">
+            <div>
+              <div class="circle">⌘</div>
+              <h3>还没有生成报告</h3>
+              <p>上传文件后点击“开始分析”，这里会展示核心指标、图表和 Word 报告入口。</p>
+            </div>
+          </div>
+
+          <div class="analysis-state" id="analysisState">
+            <div class="metrics" id="metrics"></div>
+            <div class="warning-list" id="warningList"></div>
+
+            <div class="tabs"><span class="tab active">ROI 趋势</span><span class="tab">消耗与回收</span><span class="tab">计划诊断</span></div>
+
+            <div class="chart-card">
+              <h3>图1 24h 混合变现 ROI 趋势与预测</h3>
+              <div class="chart-wrap"><canvas id="roiChart"></canvas></div>
+            </div>
+            <div class="chart-card">
+              <h3>图2 消耗与 24h 混合变现金额对比</h3>
+              <div class="chart-wrap"><canvas id="moneyChart"></canvas></div>
+            </div>
+            <div class="chart-card">
+              <h3>图3 计划层级 ROI 与消耗分布</h3>
+              <div class="chart-wrap"><canvas id="planChart"></canvas></div>
+            </div>
+
+            <div class="report-actions">
+              <button class="btn-primary" id="downloadReportBtn">下载 Word 报告</button>
+              <button class="btn-secondary" id="downloadCleanCsvBtn">下载清洗后 CSV</button>
+            </div>
+            <div class="report-preview" id="reportPreview"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const FIELD_ALIASES = {
+      period: ["日期", "时间", "数据日期", "统计日期", "投放日期", "日期区间", "时间区间"],
+      accountId: ["账号id", "账号ID", "账户id", "账户ID"],
+      accountName: ["账号名称", "账户名称", "广告账号名称", "计划名称", "投放计划名称"],
+      customerId: ["客户id", "客户ID"],
+      customerName: ["客户名称", "客户"],
+      brandName: ["品牌名称", "品牌"],
+      impressions: ["展示量", "展现量", "曝光量", "show", "impressions"],
+      clicks: ["点击量", "click", "clicks"],
+      triCost: ["三连投放总消耗(毫分)", "三连投放总消耗", "三连总消耗", "投放总消耗", "总消耗(毫分)"],
+      grossCost: ["整体实收总消耗", "实收总消耗", "整体消耗", "总消耗", "消耗"],
+      ctr: ["点击率", "CTR", "click rate"],
+      cpm: ["千次展示价格", "CPM", "千展价格", "千次曝光价格"],
+      cpc: ["单次点击价格", "CPC", "点击成本"],
+      appPay: ["应用内累计付费金额", "累计付费金额", "付费金额"],
+      pay24: ["激活后24小时付费金额", "激活24小时付费金额", "24小时付费金额"],
+      monetize24: ["激活后24小时变现金额", "激活24小时变现金额", "24小时变现金额"],
+      roi24cash: ["激活后24小时变现ROI", "激活24小时变现ROI", "24小时变现ROI"],
+      hybridAmount24: ["激活24小时内混合变现金额", "激活后24小时混合变现金额", "24小时混合变现金额", "混合变现金额"],
+      hybridRoi24: ["激活24小时内混合变现ROI", "激活后24小时混合变现ROI", "24小时混合变现ROI", "混合变现ROI"],
+      plays: ["播放量", "视频播放量", "play", "plays"],
+      playCost: ["播放成本", "播放单价", "play cost"],
+      playRate: ["播放率", "play rate"]
+    };
+
+    const REQUIRED_FIELDS = ["period", "accountName", "impressions", "clicks", "hybridRoi24"];
+    const aliasLookup = new Map();
+    Object.entries(FIELD_ALIASES).forEach(([field, aliases]) => {
+      aliases.forEach(alias => aliasLookup.set(normalizeHeader(alias), field));
+    });
+
+    const state = {
+      fileName: "",
+      rawRows: [],
+      mappedRows: [],
+      cleanedRows: [],
+      analysis: null,
+      charts: {}
+    };
+
+    const fileInput = document.getElementById("fileInput");
+    const uploadArea = document.getElementById("uploadArea");
+    const analyzeBtn = document.getElementById("analyzeBtn");
+    const demoBtn = document.getElementById("demoBtn");
+    const statusBox = document.getElementById("statusBox");
+    const debugBox = document.getElementById("debugBox");
+    const costMode = document.getElementById("costMode");
+    const targetRoi = document.getElementById("targetRoi");
+    const emptyState = document.getElementById("emptyState");
+    const analysisState = document.getElementById("analysisState");
+    const metrics = document.getElementById("metrics");
+    const warningList = document.getElementById("warningList");
+    const reportPreview = document.getElementById("reportPreview");
+    const downloadReportBtn = document.getElementById("downloadReportBtn");
+    const downloadCleanCsvBtn = document.getElementById("downloadCleanCsvBtn");
+
+    fileInput.addEventListener("change", event => {
+      const file = event.target.files && event.target.files[0];
+      if (file) readFile(file);
+    });
+    ["dragenter", "dragover"].forEach(eventName => {
+      uploadArea.addEventListener(eventName, event => {
+        event.preventDefault();
+        uploadArea.classList.add("dragover");
+      });
+    });
+    ["dragleave", "drop"].forEach(eventName => {
+      uploadArea.addEventListener(eventName, event => {
+        event.preventDefault();
+        uploadArea.classList.remove("dragover");
+      });
+    });
+    uploadArea.addEventListener("drop", event => {
+      const file = event.dataTransfer.files && event.dataTransfer.files[0];
+      if (file) readFile(file);
+    });
+    analyzeBtn.addEventListener("click", runAnalysis);
+    costMode.addEventListener("change", () => { if (state.mappedRows.length) runAnalysis(); });
+    targetRoi.addEventListener("change", () => { if (state.mappedRows.length) runAnalysis(); });
+    demoBtn.addEventListener("click", loadDemoData);
+    downloadReportBtn.addEventListener("click", downloadWordReport);
+    downloadCleanCsvBtn.addEventListener("click", downloadCleanCsv);
+
+    async function readFile(file) {
+      try {
+        setStatus(`正在读取：${file.name}`);
+        debugBox.style.display = "none";
+        debugBox.textContent = "";
+        if (!window.XLSX) throw new Error("SheetJS 加载失败。请确认网络可访问 CDN，或将 xlsx.full.min.js 下载成本地文件后再引用。");
+
+        const lowerName = file.name.toLowerCase();
+        let rows2d;
+        if (lowerName.endsWith(".csv")) {
+          rows2d = await readCsvFile(file);
+        } else {
+          const data = await file.arrayBuffer();
+          const workbook = XLSX.read(data, { type: "array", raw: false, cellDates: true, dense: false });
+          if (!workbook.SheetNames.length) throw new Error("没有读取到工作表。");
+          const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+          rows2d = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "", raw: false, blankrows: false });
+        }
+
+        const parsed = parseRows2D(rows2d);
+        state.fileName = file.name;
+        state.rawRows = parsed.dataRows;
+        state.mappedRows = parsed.mappedRows;
+
+        const missing = detectMissingFields(state.mappedRows);
+        const debugText = [
+          `识别到的表头行：第 ${parsed.headerRowIndex + 1} 行`,
+          `表头：${parsed.headers.join(" | ")}`,
+          `有效数据行：${parsed.mappedRows.length}`,
+          missing.length ? `缺失字段：${missing.map(fieldLabel).join("、")}` : "必要字段：已识别"
+        ].join("\n");
+        debugBox.textContent = debugText;
+        debugBox.style.display = "block";
+
+        if (missing.length) {
+          analyzeBtn.disabled = true;
+          setStatus(`已读取文件，但缺少必要字段：${missing.map(fieldLabel).join("、")}。请检查表头是否被合并、是否有标题行，或是否下载了正确报表。`);
+          return;
+        }
+
+        analyzeBtn.disabled = false;
+        setStatus(`读取成功：${file.name}\n识别到 ${parsed.mappedRows.length} 行数据，表头位于第 ${parsed.headerRowIndex + 1} 行。点击“开始分析”生成报告。`);
+      } catch (error) {
+        console.error(error);
+        analyzeBtn.disabled = true;
+        setStatus(`读取失败：${error.message || error}\n建议：确认文件没有加密、第一张工作表包含明细数据；如果是 CSV，可尝试另存为 xlsx 后再次上传。`);
+      }
+    }
+
+    async function readCsvFile(file) {
+      const buffer = await file.arrayBuffer();
+      const decoders = ["utf-8", "gb18030", "gbk"];
+      let text = "";
+      for (const encoding of decoders) {
+        try {
+          text = new TextDecoder(encoding).decode(buffer);
+          if (text && !text.includes(" ")) break;
+        } catch (_) {}
+      }
+      const workbook = XLSX.read(text, { type: "string", raw: false });
+      const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+      return XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "", raw: false, blankrows: false });
+    }
+
+    function parseRows2D(rows2d) {
+      const rows = (rows2d || []).filter(row => Array.isArray(row) && row.some(cell => String(cell ?? "").trim() !== ""));
+      if (!rows.length) throw new Error("表格为空，未找到有效数据。");
+      const headerRowIndex = findHeaderRow(rows);
+      if (headerRowIndex < 0) {
+        const preview = rows.slice(0, 6).map((row, index) => `第${index + 1}行：${row.join(" | ")}`).join("\n");
+        throw new Error(`没有找到可识别的表头行。前几行内容：\n${preview}`);
+      }
+      const headers = rows[headerRowIndex].map(cell => cleanText(cell));
+      const mappedHeader = headers.map(header => aliasLookup.get(normalizeHeader(header)) || "");
+      const mappedRows = [];
+      const dataRows = [];
+
+      for (let i = headerRowIndex + 1; i < rows.length; i++) {
+        const row = rows[i];
+        const obj = {};
+        headers.forEach((header, colIndex) => {
+          const field = mappedHeader[colIndex];
+          if (!field) return;
+          obj[field] = row[colIndex] === undefined ? "" : row[colIndex];
+        });
+        if (isMeaningfulMappedRow(obj)) {
+          obj.__sourceLine = i + 1;
+          mappedRows.push(obj);
+          dataRows.push(row);
+        }
+      }
+      if (!mappedRows.length) throw new Error("识别到了表头，但没有读取到有效明细行。");
+      return { headerRowIndex, headers, mappedRows, dataRows };
+    }
+
+    function findHeaderRow(rows) {
+      let bestIndex = -1;
+      let bestScore = 0;
+      rows.slice(0, 30).forEach((row, index) => {
+        const fields = new Set();
+        row.forEach(cell => {
+          const field = aliasLookup.get(normalizeHeader(cell));
+          if (field) fields.add(field);
+        });
+        let score = fields.size;
+        if (fields.has("period")) score += 2;
+        if (fields.has("accountName")) score += 1;
+        if (fields.has("hybridRoi24")) score += 2;
+        if (fields.has("grossCost") || fields.has("triCost")) score += 1;
+        if (score > bestScore) {
+          bestScore = score;
+          bestIndex = index;
+        }
+      });
+      return bestScore >= 6 ? bestIndex : -1;
+    }
+
+    function isMeaningfulMappedRow(obj) {
+      const hasPeriod = cleanText(obj.period) !== "" && !/合计|总计|汇总/i.test(cleanText(obj.period));
+      const hasMetric = ["impressions", "clicks", "triCost", "grossCost", "hybridAmount24", "hybridRoi24"].some(field => cleanText(obj[field]) !== "");
+      return hasPeriod && hasMetric;
+    }
+
+    function detectMissingFields(rows) {
+      return REQUIRED_FIELDS.filter(field => !rows.some(row => cleanText(row[field]) !== ""));
+    }
+
+    function runAnalysis() {
+      try {
+        if (!state.mappedRows.length) throw new Error("请先上传报表。");
+        const cleanedRows = state.mappedRows
+          .map((row, index) => normalizeRow(row, index + 1))
+          .filter(row => row.periodLabel);
+        if (!cleanedRows.length) throw new Error("没有可用的日期/日期区间。请检查日期字段是否为 20260625 或 20260625~20260701 这类格式。");
+
+        const periodRows = aggregateByPeriod(cleanedRows);
+        const planRows = aggregateByPlan(cleanedRows);
+        const analysis = buildAnalysis(cleanedRows, periodRows, planRows);
+        state.cleanedRows = cleanedRows;
+        state.analysis = analysis;
+
+        renderMetrics(analysis);
+        renderWarnings(analysis);
+        renderCharts(analysis);
+        reportPreview.innerHTML = buildReportBodyHtml(analysis, false);
+        emptyState.style.display = "none";
+        analysisState.style.display = "block";
+        setStatus(`分析完成：${analysis.dateRange}\n明细行 ${analysis.rawCount} 行，聚合为 ${analysis.periodRows.length} 个日期/日期区间、${analysis.planRows.length} 个账号/计划。`);
+      } catch (error) {
+        console.error(error);
+        setStatus(`分析失败：${error.message || error}`);
+      }
+    }
+
+    function normalizeRow(row, index) {
+      const period = parsePeriod(row.period);
+      const impressions = parseNumber(row.impressions);
+      const clicks = parseNumber(row.clicks);
+      const triCostRaw = parseNumber(row.triCost);
+      const grossCostRaw = parseNumber(row.grossCost);
+      const ctrCol = parseNumber(row.ctr, "rate");
+      const cpmCol = parseNumber(row.cpm);
+      const cpcCol = parseNumber(row.cpc);
+      const appPay = parseNumber(row.appPay);
+      const pay24 = parseNumber(row.pay24);
+      const monetize24 = parseNumber(row.monetize24);
+      const roi24cash = parseNumber(row.roi24cash, "roi");
+      const hybridAmount24 = parseNumber(row.hybridAmount24);
+      const hybridRoi24Col = parseNumber(row.hybridRoi24, "roi");
+      const plays = parseNumber(row.plays);
+      const playCost = parseNumber(row.playCost);
+      const playRateCol = parseNumber(row.playRate, "rate");
+      const triCostYuan = costToYuan(triCostRaw, "triCost", grossCostRaw);
+      const grossCostYuan = costToYuan(grossCostRaw, "grossCost", grossCostRaw);
+      const costYuan = firstValidPositive(grossCostYuan, triCostYuan, 0);
+      const ctr = calcRate(clicks, impressions, ctrCol);
+      const cpm = costYuan > 0 && impressions > 0 ? costYuan / impressions * 1000 : cpmCol;
+      const cpc = costYuan > 0 && clicks > 0 ? costYuan / clicks : cpcCol;
+      const playRate = calcRate(plays, impressions, playRateCol);
+      const hybridRoi24 = firstValid(hybridRoi24Col, costYuan > 0 && hybridAmount24 !== null ? hybridAmount24 / costYuan : null);
+      const isCouponOnly = triCostRaw !== null && triCostRaw > 0 && (!grossCostRaw || grossCostRaw <= 0) && !hasPositive([impressions, clicks, hybridAmount24, plays, hybridRoi24Col]);
+
+      return {
+        sourceLine: row.__sourceLine || index,
+        periodLabel: period.label,
+        periodStart: period.start,
+        periodEnd: period.end,
+        periodSort: period.sort,
+        periodDays: period.days,
+        accountId: cleanText(row.accountId),
+        accountName: cleanText(row.accountName),
+        customerId: cleanText(row.customerId),
+        customerName: cleanText(row.customerName),
+        brandName: cleanText(row.brandName),
+        impressions, clicks, triCostRaw, grossCostRaw, triCostYuan, grossCostYuan, costYuan,
+        ctrCol, cpmCol, cpcCol, appPay, pay24, monetize24, roi24cash,
+        hybridAmount24, hybridRoi24, plays, playCost, playRate,
+        isCouponOnly
+      };
+    }
+
+    function aggregateByPeriod(rows) {
+      const groups = groupBy(rows, row => row.periodLabel);
+      return Array.from(groups.entries()).map(([label, items]) => buildAggregate(label, items, "period")).sort((a, b) => a.sort - b.sort);
+    }
+
+    function aggregateByPlan(rows) {
+      const groups = groupBy(rows, row => row.accountName || "未命名计划");
+      return Array.from(groups.entries()).map(([label, items]) => buildAggregate(label, items, "plan")).sort((a, b) => b.costYuan - a.costYuan);
+    }
+
+    function buildAggregate(label, items, type) {
+      const impressions = sum(items.map(row => row.impressions));
+      const clicks = sum(items.map(row => row.clicks));
+      const costYuan = sum(items.map(row => row.costYuan));
+      const triCostYuan = sum(items.map(row => row.triCostYuan));
+      const grossCostYuan = sum(items.map(row => row.grossCostYuan));
+      const hybridAmount24 = sum(items.map(row => row.hybridAmount24));
+      const appPay = sum(items.map(row => row.appPay));
+      const pay24 = sum(items.map(row => row.pay24));
+      const monetize24 = sum(items.map(row => row.monetize24));
+      const plays = sum(items.map(row => row.plays));
+      const periodStart = minDate(items.map(row => row.periodStart));
+      const periodEnd = maxDate(items.map(row => row.periodEnd));
+      const dayCount = unique(items.map(row => row.periodLabel)).length;
+      const weightedRoi = weightedAverage(items.map(row => row.hybridRoi24), items.map(row => Math.max(row.costYuan || 0, 1)));
+      const calcRoi = costYuan > 0 && hybridAmount24 !== null ? hybridAmount24 / costYuan : null;
+      const ctr = calcRate(clicks, impressions, weightedAverage(items.map(row => row.ctr), items.map(row => Math.max(row.impressions || 0, 1))));
+      const cpm = costYuan > 0 && impressions > 0 ? costYuan / impressions * 1000 : weightedAverage(items.map(row => row.cpm), items.map(row => Math.max(row.impressions || 0, 1)));
+      const cpc = costYuan > 0 && clicks > 0 ? costYuan / clicks : weightedAverage(items.map(row => row.cpc), items.map(row => Math.max(row.clicks || 0, 1)));
+      const playRate = calcRate(plays, impressions, weightedAverage(items.map(row => row.playRate), items.map(row => Math.max(row.impressions || 0, 1))));
+      return {
+        label,
+        type,
+        rows: items.length,
+        sort: periodStart ? periodStart.getTime() : 0,
+        periodStart,
+        periodEnd,
+        dayCount,
+        accountName: mostFrequent(items.map(row => row.accountName).filter(Boolean)),
+        customerName: mostFrequent(items.map(row => row.customerName).filter(Boolean)),
+        brandName: mostFrequent(items.map(row => row.brandName).filter(Boolean)),
+        impressions: impressions || 0,
+        clicks: clicks || 0,
+        costYuan: costYuan || 0,
+        triCostYuan: triCostYuan || 0,
+        grossCostYuan: grossCostYuan || 0,
+        hybridAmount24: hybridAmount24 || 0,
+        appPay: appPay || 0,
+        pay24: pay24 || 0,
+        monetize24: monetize24 || 0,
+        plays: plays || 0,
+        ctr,
+        cpm,
+        cpc,
+        playRate,
+        hybridRoi24: firstValid(calcRoi, weightedRoi),
+        couponOnlyRows: items.filter(row => row.isCouponOnly).length,
+        activePeriods: unique(items.map(row => row.periodLabel)).length
+      };
+    }
+
+    function buildAnalysis(cleanedRows, periodRows, planRows) {
+      const target = parseNumber(targetRoi.value, "roi") || 0.8;
+      const total = buildAggregate("整体", cleanedRows, "total");
+      const validPeriodRows = periodRows.filter(row => isFiniteNumber(row.hybridRoi24));
+      const model = buildModel(validPeriodRows);
+      const planDiagnosis = diagnosePlans(planRows, total, target);
+      const correlations = buildCorrelations(planRows);
+      const warnings = buildWarnings(cleanedRows, periodRows, planRows, total, model, target);
+      const recommendations = buildRecommendations(total, planDiagnosis, model, warnings, target);
+      const bestPeriod = validPeriodRows.length ? maxBy(validPeriodRows, row => row.hybridRoi24) : null;
+      const worstPeriod = validPeriodRows.length ? minBy(validPeriodRows, row => row.hybridRoi24) : null;
+      const dateStart = minDate(cleanedRows.map(row => row.periodStart));
+      const dateEnd = maxDate(cleanedRows.map(row => row.periodEnd));
+      const dateRange = dateStart && dateEnd ? `${formatDate(dateStart)} 至 ${formatDate(dateEnd)}` : "未知周期";
+      return {
+        fileName: state.fileName || "未命名报表",
+        rawCount: cleanedRows.length,
+        dateRange,
+        target,
+        total,
+        periodRows,
+        planRows,
+        planDiagnosis,
+        correlations,
+        warnings,
+        recommendations,
+        model,
+        bestPeriod,
+        worstPeriod,
+        accountName: total.accountName,
+        brandName: total.brandName,
+        customerName: total.customerName
+      };
+    }
+
+    function buildModel(rows) {
+      const series = rows.map(row => row.hybridRoi24).filter(isFiniteNumber);
+      const n = series.length;
+      if (!n) return { validCount: 0, baseline: null, slope: null, volatility: null, forecast: null, trendLabel: "样本不足", confidence: "低" };
+      const last = series.slice(-Math.min(3, n));
+      const weights = last.map((_, index) => index + 1);
+      const baseline = weightedAverage(last, weights);
+      const slope = n >= 2 ? linearRegressionSlope(series) : 0;
+      const avg = average(series);
+      const volatility = avg ? standardDeviation(series) / Math.abs(avg) : null;
+      let forecast = baseline + slope * 0.5;
+      const maxSeen = Math.max(...series);
+      const minSeen = Math.min(...series);
+      forecast = Math.max(0, Math.min(forecast, Math.max(maxSeen * 1.18, baseline * 1.25, 1.2)));
+      let trendLabel = "基本平稳";
+      if (Math.abs(slope) > Math.max(0.03, Math.abs(baseline) * 0.08)) trendLabel = slope > 0 ? "ROI 有改善迹象" : "ROI 有转弱迹象";
+      let confidence = "中";
+      if (n < 3) confidence = "低：日期/区间样本偏少";
+      else if (volatility !== null && volatility > 0.35) confidence = "中低：ROI 波动较大";
+      else if (n >= 5) confidence = "较高：可用于短周期参考";
+      return { validCount: n, baseline, slope, volatility, forecast, trendLabel, confidence, minSeen, maxSeen };
+    }
+
+    function diagnosePlans(planRows, total, target) {
+      const minCost = Math.max(50, total.costYuan * 0.015);
+      const highCostLine = Math.max(200, total.costYuan * 0.04);
+      const scalable = [];
+      const observe = [];
+      const control = [];
+      const lowSpendHighRoi = [];
+
+      planRows.forEach(plan => {
+        const roi = plan.hybridRoi24;
+        if (!isFiniteNumber(roi) || plan.costYuan <= 0) return;
+        if (roi >= target * 1.08 && plan.costYuan >= highCostLine) scalable.push(plan);
+        else if (roi >= target * 1.12 && plan.costYuan < highCostLine && plan.costYuan >= minCost) lowSpendHighRoi.push(plan);
+        else if (roi < target * 0.82 && plan.costYuan >= minCost) control.push(plan);
+        else observe.push(plan);
+      });
+
+      return {
+        scalable: scalable.sort((a, b) => b.hybridRoi24 - a.hybridRoi24).slice(0, 6),
+        lowSpendHighRoi: lowSpendHighRoi.sort((a, b) => b.hybridRoi24 - a.hybridRoi24).slice(0, 6),
+        control: control.sort((a, b) => b.costYuan - a.costYuan).slice(0, 8),
+        observe: observe.sort((a, b) => b.costYuan - a.costYuan).slice(0, 8),
+        topSpend: planRows.filter(p => p.costYuan > 0).slice(0, 10),
+        topRoi: planRows.filter(p => p.costYuan >= minCost && isFiniteNumber(p.hybridRoi24)).sort((a, b) => b.hybridRoi24 - a.hybridRoi24).slice(0, 10),
+        lowRoi: planRows.filter(p => p.costYuan >= minCost && isFiniteNumber(p.hybridRoi24)).sort((a, b) => a.hybridRoi24 - b.hybridRoi24).slice(0, 10),
+        minCost,
+        highCostLine
+      };
+    }
+
+    function buildCorrelations(planRows) {
+      const rows = planRows.filter(row => row.costYuan > 0 && isFiniteNumber(row.hybridRoi24));
+      return [
+        { name: "消耗 与 ROI", value: correlation(rows.map(row => row.costYuan), rows.map(row => row.hybridRoi24)), hint: "判断预算集中是否带来回收改善" },
+        { name: "CTR 与 ROI", value: correlation(rows.map(row => row.ctr), rows.map(row => row.hybridRoi24)), hint: "点击吸引力与变现表现的关系" },
+        { name: "CPC 与 ROI", value: correlation(rows.map(row => row.cpc), rows.map(row => row.hybridRoi24)), hint: "点击成本升高是否压低 ROI" },
+        { name: "播放率 与 ROI", value: correlation(rows.map(row => row.playRate), rows.map(row => row.hybridRoi24)), hint: "素材前段承接与回收表现的关系" }
+      ];
+    }
+
+    function buildWarnings(cleanedRows, periodRows, planRows, total, model, target) {
+      const warnings = [];
+      const couponRows = cleanedRows.filter(row => row.isCouponOnly).length;
+      if (couponRows > 0) warnings.push(`发现 ${couponRows} 行疑似仅流量券/超播消耗数据，复盘时建议与正常消耗拆开看。`);
+      if (periodRows.length < 3) warnings.push(`当前只有 ${periodRows.length} 个日期/日期区间，趋势预测只能作为方向参考，不适合做强结论。`);
+      if (total.hybridRoi24 < target) warnings.push(`整体 24h 混合变现 ROI 为 ${formatRatio(total.hybridRoi24)}，低于目标线 ${formatRatio(target)}，下周期需要优先控低效消耗。`);
+      if (model.volatility !== null && model.volatility > 0.35) warnings.push(`ROI 波动较大，说明不同计划或不同日期表现差异明显，建议优先看计划层级而不是只看总盘。`);
+      const noClickCost = planRows.filter(row => row.costYuan > 20 && row.clicks === 0).length;
+      if (noClickCost > 0) warnings.push(`有 ${noClickCost} 个计划存在一定消耗但点击为 0，建议排查素材审核、投放目标、定向或数据回传。`);
+      const lowPlay = total.playRate !== null && total.playRate < 0.05;
+      if (lowPlay) warnings.push(`整体播放率为 ${formatPercent(total.playRate)}，偏低，素材前三秒吸引力可能不足。`);
+      return warnings;
+    }
+
+    function buildRecommendations(total, diagnosis, model, warnings, target) {
+      const recs = [];
+      if (diagnosis.scalable.length) {
+        recs.push(`优先放量：${diagnosis.scalable.slice(0, 3).map(p => p.label).join("、")}。这些计划 ROI 高于目标线且已有一定消耗，建议小步加预算，先按 10%~20% 幅度测试，不要一次性大幅拉升。`);
+      }
+      if (diagnosis.lowSpendHighRoi.length) {
+        recs.push(`小预算试放：${diagnosis.lowSpendHighRoi.slice(0, 3).map(p => p.label).join("、")}。这些计划 ROI 不差但消耗还小，可以适当给量验证稳定性。`);
+      }
+      if (diagnosis.control.length) {
+        recs.push(`需要控量：${diagnosis.control.slice(0, 4).map(p => p.label).join("、")}。这些计划消耗不低但 ROI 明显偏弱，建议先降预算或暂停扩量，同时检查素材、定向和转化链路。`);
+      }
+      if (total.ctr !== null && total.ctr < 0.08) {
+        recs.push(`点击率偏低时，不建议单纯加预算。优先改素材首屏、标题钩子和利益点表达，先把点击吸引力拉起来。`);
+      } else if (total.ctr !== null && total.ctr > 0.25 && total.hybridRoi24 < target) {
+        recs.push(`点击率较高但 ROI 未达标，说明素材能吸引点击，但后端变现承接可能不够，建议检查落地页/应用内转化路径、用户质量和回传口径。`);
+      }
+      if (total.cpc !== null && total.cpc > 0.6) {
+        recs.push(`平均 CPC 为 ${formatMoney(total.cpc)}，点击成本偏高。建议对高 CPC 计划降低出价或缩窄测试预算，避免用高成本买低质点击。`);
+      }
+      if (total.playRate !== null && total.playRate < 0.06) {
+        recs.push(`播放率偏低，素材层面建议重点改前三秒：开头直接抛冲突/结果/利益点，减少铺垫，优先测试 3~5 个强钩子版本。`);
+      }
+      if (model.trendLabel.includes("改善")) {
+        recs.push(`整体趋势有改善迹象，下周期可以围绕高 ROI 计划继续放量，但仍建议每日观察消耗、ROI 和变现金额，避免只看单日波动。`);
+      } else if (model.trendLabel.includes("转弱")) {
+        recs.push(`ROI 有转弱迹象，下周期先稳住预算，不建议盲目扩量；优先把低 ROI 高消耗计划处理掉。`);
+      }
+      if (!recs.length) recs.push("当前数据没有暴露特别极端的问题。建议保持预算稳定，重点观察高消耗计划的 ROI 是否连续稳定，再决定是否加量。");
+      return recs;
+    }
+
+    function renderMetrics(analysis) {
+      const total = analysis.total;
+      metrics.innerHTML = [
+        metricHtml("总消耗", formatMoney(total.costYuan), `目标 ROI ${formatRatio(analysis.target)}`),
+        metricHtml("24h 混合变现金额", formatMoney(total.hybridAmount24), "短期回收规模"),
+        metricHtml("整体 24h 混合 ROI", formatRatio(total.hybridRoi24), analysis.model.trendLabel),
+        metricHtml("预测下一周期 ROI", formatRatio(analysis.model.forecast), analysis.model.confidence),
+        metricHtml("展示量", formatInteger(total.impressions), "曝光规模"),
+        metricHtml("点击率 CTR", formatPercent(total.ctr), `点击量 ${formatInteger(total.clicks)}`),
+        metricHtml("点击成本 CPC", formatMoney(total.cpc), `CPM ${formatMoney(total.cpm)}`),
+        metricHtml("播放率", formatPercent(total.playRate), `播放量 ${formatInteger(total.plays)}`)
+      ].join("");
+    }
+
+    function metricHtml(label, value, note) {
+      return `<div class="metric"><div class="label">${safe(label)}</div><div class="value">${safe(value)}</div><div class="note">${safe(note)}</div></div>`;
+    }
+
+    function renderWarnings(analysis) {
+      warningList.innerHTML = analysis.warnings.length ? analysis.warnings.map(text => `<div class="warning">${safe(text)}</div>`).join("") : `<div class="warning">暂未发现明显异常。建议继续结合素材维度和转化链路做二次复盘。</div>`;
+    }
+
+    function renderCharts(analysis) {
+      Object.values(state.charts).forEach(chart => chart && chart.destroy && chart.destroy());
+      state.charts = {};
+      const labels = analysis.periodRows.map(row => row.label);
+      const roiValues = analysis.periodRows.map(row => toFixedOrNull(row.hybridRoi24, 4));
+      const forecastValues = labels.map(() => null).concat([toFixedOrNull(analysis.model.forecast, 4)]);
+      const forecastLabels = labels.concat(["下一周期预测"]);
+
+      state.charts.roi = new Chart(document.getElementById("roiChart"), {
+        type: "line",
+        data: {
+          labels: forecastLabels,
+          datasets: [
+            { label: "实际 ROI", data: roiValues.concat([null]), tension: 0.32, spanGaps: false },
+            { label: "预测 ROI", data: labels.map(() => null).concat([toFixedOrNull(analysis.model.forecast, 4)]), borderDash: [6, 5], tension: 0.32 },
+            { label: "目标线", data: forecastLabels.map(() => analysis.target), borderDash: [2, 4], pointRadius: 0 }
+          ]
+        },
+        options: chartOptions("ROI", value => formatRatio(value))
+      });
+
+      state.charts.money = new Chart(document.getElementById("moneyChart"), {
+        type: "bar",
+        data: {
+          labels,
+          datasets: [
+            { label: "消耗", data: analysis.periodRows.map(row => toFixedOrNull(row.costYuan, 2)) },
+            { label: "24h 混合变现金额", data: analysis.periodRows.map(row => toFixedOrNull(row.hybridAmount24, 2)) }
+          ]
+        },
+        options: chartOptions("金额", value => formatMoney(value))
+      });
+
+      const topPlans = analysis.planRows.filter(p => p.costYuan > 0).slice(0, 12).reverse();
+      state.charts.plan = new Chart(document.getElementById("planChart"), {
+        type: "bar",
+        data: {
+          labels: topPlans.map(p => shortLabel(p.label, 16)),
+          datasets: [
+            { label: "计划 ROI", data: topPlans.map(p => toFixedOrNull(p.hybridRoi24, 4)), xAxisID: "x" },
+            { label: "消耗/1000", data: topPlans.map(p => toFixedOrNull(p.costYuan / 1000, 4)), xAxisID: "x" }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          indexAxis: "y",
+          plugins: { legend: { position: "bottom" }, tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: ${ctx.dataset.label.includes("ROI") ? formatRatio(ctx.raw) : formatNumber(ctx.raw)}` } } },
+          scales: { x: { beginAtZero: true, ticks: { callback: value => Number(value).toFixed(2) } }, y: { ticks: { font: { size: 11 } } } }
+        }
+      });
+    }
+
+    function chartOptions(label, formatter) {
+      return {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { position: "bottom" },
+          tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: ${formatter(ctx.raw)}` } }
+        },
+        scales: {
+          y: { beginAtZero: true, ticks: { callback: value => formatter(value) } },
+          x: { ticks: { maxRotation: 0, autoSkip: false } }
+        }
+      };
+    }
+
+    function downloadWordReport() {
+      if (!state.analysis) return;
+      const html = buildFullWordHtml(state.analysis);
+      const account = sanitizeFileName(state.analysis.accountName || state.analysis.brandName || "投放账号");
+      const range = sanitizeFileName(state.analysis.dateRange.replace(/\s+/g, ""));
+      downloadBlob(new Blob(["\ufeff", html], { type: "application/msword;charset=utf-8" }), `${account}_${range}_信息流投放分析报告.doc`);
+    }
+
+    function downloadCleanCsv() {
+      if (!state.cleanedRows.length) return;
+      const headers = ["日期区间", "账号名称", "品牌名称", "展示量", "点击量", "消耗", "CTR", "CPC", "CPM", "24h混合变现金额", "24h混合变现ROI", "播放量", "播放率", "是否疑似流量券/超播"];
+      const rows = state.cleanedRows.map(row => [
+        row.periodLabel, row.accountName, row.brandName, row.impressions, row.clicks, row.costYuan, row.ctr, row.cpc, row.cpm, row.hybridAmount24, row.hybridRoi24, row.plays, row.playRate, row.isCouponOnly ? "是" : "否"
+      ]);
+      const csv = [headers, ...rows].map(row => row.map(cell => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+      downloadBlob(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" }), "清洗后_信息流投放数据.csv");
+    }
+
+    function buildFullWordHtml(analysis) {
+      const body = buildReportBodyHtml(analysis, true);
+      return `<!doctype html><html><head><meta charset="utf-8"><title>信息流投放分析报告</title>${wordStyle()}</head><body><div class="WordSection1">${body}</div></body></html>`;
+    }
+
+    function wordStyle() {
+      return `<style>
+        @page WordSection1 { size: 21cm 29.7cm; margin: 2.54cm 3.17cm 2.54cm 3.17cm; }
+        body { font-family: SimSun, "宋体", serif; font-size: 12pt; color: #000; line-height: 1.6; }
+        .WordSection1 { page: WordSection1; }
+        h1 { font-family: SimHei, "黑体", sans-serif; font-size: 16pt; text-align: center; color: #000; margin: 0 0 18pt; font-weight: bold; }
+        h2 { font-family: SimHei, "黑体", sans-serif; font-size: 14pt; color: #000; margin: 18pt 0 8pt; font-weight: bold; }
+        h3 { font-family: SimSun, "宋体", serif; font-size: 12pt; color: #000; margin: 12pt 0 6pt; font-weight: bold; }
+        p { font-family: SimSun, "宋体", serif; font-size: 12pt; color: #000; text-indent: 2em; text-align: justify; margin: 0 0 8pt; }
+        .noindent { text-indent: 0; }
+        table { border-collapse: collapse; width: 100%; margin: 6pt auto 12pt; font-family: SimSun, "宋体", serif; font-size: 10.5pt; color: #000; }
+        th, td { border: 1px solid #000; padding: 5pt 6pt; text-align: center; vertical-align: middle; color: #000; }
+        th { font-weight: bold; background: #f2f2f2; }
+        ul { margin: 0 0 10pt 24pt; padding: 0; }
+        li { margin: 3pt 0; font-family: SimSun, "宋体", serif; font-size: 12pt; color: #000; line-height: 1.6; }
+        .caption { font-family: KaiTi, "楷体", serif; font-size: 12pt; color: #000; text-align: center; margin: 4pt 0 8pt; }
+        .figure { text-align: center; page-break-inside: avoid; margin: 8pt 0 12pt; }
+        .figure img { max-width: 15.8cm; height: auto; display: block; margin: 0 auto; }
+        .small { font-size: 10.5pt; }
+      </style>`;
+    }
+
+    function buildReportBodyHtml(analysis, forWord) {
+      const chartImages = forWord ? getChartImages() : [];
+      const total = analysis.total;
+      const overviewRows = [
+        ["报表文件", analysis.fileName, "数据来源于本地上传文件"],
+        ["分析周期", analysis.dateRange, `${analysis.periodRows.length} 个日期/日期区间`],
+        ["账号/计划数量", analysis.planRows.length, "按账号名称聚合"],
+        ["品牌名称", analysis.brandName || "未识别", "从报表字段提取"],
+        ["目标 ROI", formatRatio(analysis.target), "用于判断放量/控量"],
+        ["总消耗", formatMoney(total.costYuan), "优先使用整体实收总消耗"],
+        ["24h混合变现金额", formatMoney(total.hybridAmount24), "短期回收口径"],
+        ["整体24h混合ROI", formatRatio(total.hybridRoi24), "核心复盘指标"]
+      ];
+
+      return `
+        <h1>信息流投放历史数据分析报告</h1>
+        <h2>一、报告概述</h2>
+        <p>本报告基于系统导出的历史投放数据生成，核心目标是判断过去一周投放是否稳定、哪些账号或计划值得继续放量、哪些计划需要观察或控量，并对下一周期的 24 小时混合变现 ROI 做短周期预测。</p>
+        <div class="caption">表1 报告基础信息表</div>
+        ${simpleTable(["项目", "结果", "说明"], overviewRows)}
+
+        <h2>二、数据预处理</h2>
+        <p>程序首先对中文表头进行统一识别，自动处理空格、换行、中英文括号和大小写差异，再将日期、消耗、百分比、ROI、播放率等字段转换成统一口径。实际报表中的日期可能是单日，也可能是“20260625~20260701”这类日期区间，本版本已经按日期区间进行兼容。</p>
+        <p>对消耗字段的处理上，优先采用“整体实收总消耗”。如果该列为空，则使用“三连投放总消耗”作为替代。考虑到实际报表中“三连投放总消耗(毫分)”的展示值与 CPM、CPC 能直接对应，本工具默认按报表展示金额计算，不再机械地按字段名强制除以 100000。</p>
+        <p>当某行只有“三连投放总消耗”有值，而展示量、点击量、实收消耗、变现金额、ROI 等核心字段为空或为 0 时，程序会将其标记为疑似流量券或超播相关数据。该类数据可以保留用于口径提示，但不应简单等同于正常投放效果。</p>
+
+        <h2>三、核心指标总览</h2>
+        <div class="caption">表2 核心投放指标总览表</div>
+        ${simpleTable(["指标", "数值", "业务含义"], [
+          ["展示量", formatInteger(total.impressions), "整体曝光规模"],
+          ["点击量", formatInteger(total.clicks), "整体点击规模"],
+          ["CTR", formatPercent(total.ctr), "素材和标题的点击吸引力"],
+          ["CPM", formatMoney(total.cpm), "获取千次曝光的成本"],
+          ["CPC", formatMoney(total.cpc), "获取一次点击的成本"],
+          ["播放量", formatInteger(total.plays), "视频被播放的规模"],
+          ["播放率", formatPercent(total.playRate), "素材前段吸引力"],
+          ["24h混合变现ROI", formatRatio(total.hybridRoi24), "短期回收效率"],
+          ["下一周期预测ROI", formatRatio(analysis.model.forecast), analysis.model.confidence]
+        ])}
+
+        ${forWord && chartImages[0] ? `<div class="figure"><img src="${chartImages[0]}"><div class="caption">图1 24h 混合变现 ROI 趋势与预测</div></div>` : ""}
+        ${forWord && chartImages[1] ? `<div class="figure"><img src="${chartImages[1]}"><div class="caption">图2 消耗与 24h 混合变现金额对比</div></div>` : ""}
+        ${forWord && chartImages[2] ? `<div class="figure"><img src="${chartImages[2]}"><div class="caption">图3 计划层级 ROI 与消耗分布</div></div>` : ""}
+
+        <h2>四、日期 / 区间趋势分析</h2>
+        <p>从日期或日期区间看，最佳表现区间为 ${analysis.bestPeriod ? safe(analysis.bestPeriod.label) : "暂无"}，对应 ROI 为 ${analysis.bestPeriod ? formatRatio(analysis.bestPeriod.hybridRoi24) : "暂无"}；最低表现区间为 ${analysis.worstPeriod ? safe(analysis.worstPeriod.label) : "暂无"}，对应 ROI 为 ${analysis.worstPeriod ? formatRatio(analysis.worstPeriod.hybridRoi24) : "暂无"}。如果两个区间之间 ROI 差异较大，优先复盘当期预算分配、素材更换、计划状态和回传是否发生变化。</p>
+        <div class="caption">表3 日期 / 区间核心指标表</div>
+        ${simpleTable(["日期/区间", "消耗", "24h混合变现金额", "ROI", "CTR", "CPC", "播放率"], analysis.periodRows.map(row => [
+          row.label, formatMoney(row.costYuan), formatMoney(row.hybridAmount24), formatRatio(row.hybridRoi24), formatPercent(row.ctr), formatMoney(row.cpc), formatPercent(row.playRate)
+        ]))}
+
+        <h2>五、账号 / 计划层级分析</h2>
+        <p>计划层级比总盘更适合直接指导动作。一般来说，高 ROI 且已有一定消耗的计划适合小步放量；ROI 还可以但消耗偏小的计划适合继续测试；消耗不低但 ROI 明显低于目标线的计划，需要及时控量、换素材或暂停扩量。</p>
+        <div class="caption">表4 高消耗计划表现表</div>
+        ${simpleTable(["账号/计划", "消耗", "ROI", "CTR", "CPC", "播放率"], analysis.planDiagnosis.topSpend.slice(0, 10).map(row => [
+          row.label, formatMoney(row.costYuan), formatRatio(row.hybridRoi24), formatPercent(row.ctr), formatMoney(row.cpc), formatPercent(row.playRate)
+        ]))}
+        <div class="caption">表5 低 ROI 风险计划表</div>
+        ${simpleTable(["账号/计划", "消耗", "ROI", "点击量", "建议动作"], analysis.planDiagnosis.lowRoi.slice(0, 8).map(row => [
+          row.label, formatMoney(row.costYuan), formatRatio(row.hybridRoi24), formatInteger(row.clicks), row.hybridRoi24 < analysis.target * 0.82 ? "控量/暂停扩量" : "继续观察"
+        ]))}
+
+        <h2>六、建模选择、优化与最终分析</h2>
+        <p>本次预测指标为 24 小时混合变现 ROI。由于单账号一周数据量通常较小，如果直接使用复杂机器学习模型，容易出现“看起来很高级，但对实际投放帮助不大”的问题。因此本工具采用更适合短周期投流复盘的可解释模型：近三期加权移动均值作为近期基线，再用简单趋势回归判断 ROI 是改善、平稳还是转弱。</p>
+        <p>模型结果显示，近期基线 ROI 为 ${formatRatio(analysis.model.baseline)}，趋势判断为 ${safe(analysis.model.trendLabel)}，下一周期预测 ROI 约为 ${formatRatio(analysis.model.forecast)}，预测置信度为 ${safe(analysis.model.confidence)}。该预测更适合作为预算调整前的参考信号，不建议替代人工对素材、定向和业务节奏的判断。</p>
+        <div class="caption">表6 建模结果表</div>
+        ${simpleTable(["模型项", "结果", "说明"], [
+          ["有效样本数", analysis.model.validCount, "用于趋势判断的日期/区间数量"],
+          ["近期基线 ROI", formatRatio(analysis.model.baseline), "近三期加权移动均值"],
+          ["趋势斜率", formatNumber(analysis.model.slope), "正数代表改善，负数代表转弱"],
+          ["波动率", formatPercent(analysis.model.volatility), "越高代表不同日期/计划差异越大"],
+          ["预测 ROI", formatRatio(analysis.model.forecast), "下一周期参考值"],
+          ["置信度", analysis.model.confidence, "由样本量与波动率综合判断"]
+        ])}
+
+        <h2>七、过去一周总结</h2>
+        <p>整体来看，本周期总消耗为 ${formatMoney(total.costYuan)}，24 小时混合变现金额为 ${formatMoney(total.hybridAmount24)}，整体 24 小时混合变现 ROI 为 ${formatRatio(total.hybridRoi24)}。如果以 ${formatRatio(analysis.target)} 作为目标线，则当前表现${total.hybridRoi24 >= analysis.target ? "已经达到目标线，重点是筛出可稳定放量的计划" : "暂未达到目标线，重点是先处理低效消耗"}。</p>
+        <p>流量质量方面，整体 CTR 为 ${formatPercent(total.ctr)}，CPC 为 ${formatMoney(total.cpc)}，播放率为 ${formatPercent(total.playRate)}。如果 CTR 和播放率偏低，优先优化素材前段；如果点击表现不错但 ROI 偏低，优先检查用户质量、落地承接和回传链路。</p>
+
+        <h2>八、未来投放调整建议</h2>
+        <ul>${analysis.recommendations.map(text => `<li>${safe(text)}</li>`).join("")}</ul>
+
+        <h2>九、风险提示与后续补充</h2>
+        ${analysis.warnings.length ? `<ul>${analysis.warnings.map(text => `<li>${safe(text)}</li>`).join("")}</ul>` : `<p>暂未发现明显异常，但建议后续补充素材维度、定向维度和转化链路数据，使计划优化建议更具体。</p>`}
+        <p>本报告是基于账号历史报表自动生成的初步复盘，适合用于日常汇报和投放策略讨论。若要进一步提升准确度，建议后续补充素材 ID、创意名称、出价方式、预算、转化数、留存和 LTV 等字段。</p>
+      `;
+    }
+
+    function simpleTable(headers, rows) {
+      return `<table><thead><tr>${headers.map(h => `<th>${safe(h)}</th>`).join("")}</tr></thead><tbody>${(rows && rows.length ? rows : [["暂无数据", "", ""]]).map(row => `<tr>${row.map(cell => `<td>${safe(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+    }
+
+    function getChartImages() {
+      return ["roi", "money", "plan"].map(key => {
+        try { return state.charts[key] && state.charts[key].toBase64Image ? state.charts[key].toBase64Image() : ""; }
+        catch (_) { return ""; }
+      }).filter(Boolean);
+    }
+
+    function loadDemoData() {
+      const demoRows2d = [
+        ["日期", "账号id", "账号名称", "客户id", "客户名称", "品牌名称", "展示量", "点击量", "三连投放总消耗(毫分)", "整体实收总消耗", "点击率", "千次展示价格", "单次点击价格", "应用内累计付费金额", "激活后24小时付费金额", "激活后24小时变现金额", "激活后24小时变现ROI", "激活24小时内混合变现金额", "激活24小时内混合变现ROI", "播放量", "播放成本", "播放率"],
+        ["20260625~20260628", 4217009, "示例计划-06", 3079760, "示例客户", "示例品牌", 4742, 4369, 1797.20945, 1797.19, "92.13%", 379, 0.41, 0, 0, 1421.23, 0.79, 1421.23, 0.79, 261, 6.89, "5.50%"],
+        ["20260625~20260628", 4217010, "示例计划-07", 3079760, "示例客户", "示例品牌", 5055, 3632, 1792.96369, 1792.94, "71.85%", 354.69, 0.49, 0, 0, 1463.91, 0.82, 1463.91, 0.82, 371, 4.83, "7.34%"],
+        ["20260629~20260701", 4217010, "示例计划-07", 3079760, "示例客户", "示例品牌", 233209, 18369, 1588.32767, 1588.31, "7.88%", 6.81, 0.09, 160.95, 160.95, 1427.26, 0.9, 1588.21, 1, 18212, 0.09, "7.81%"],
+        ["20260629~20260701", 4295006, "示例计划-52", 3079760, "示例客户", "示例品牌", 26070, 1712, 408.72799, 408.71, "6.57%", 15.68, 0.24, 46.8, 46.8, 342.93, 0.84, 389.73, 0.95, 2213, 0.18, "8.49%"]
+      ];
+      try {
+        const parsed = parseRows2D(demoRows2d);
+        state.fileName = "演示数据.xlsx";
+        state.rawRows = parsed.dataRows;
+        state.mappedRows = parsed.mappedRows;
+        analyzeBtn.disabled = false;
+        debugBox.textContent = `识别到的表头行：第 ${parsed.headerRowIndex + 1} 行\n表头：${parsed.headers.join(" | ")}`;
+        debugBox.style.display = "block";
+        setStatus("已载入演示数据。点击“开始分析”查看效果。");
+        runAnalysis();
+      } catch (error) {
+        setStatus(`演示数据加载失败：${error.message || error}`);
+      }
+    }
+
+    function parsePeriod(value) {
+      if (value === null || value === undefined || value === "") return { label: "", start: null, end: null, sort: 0, days: null };
+      if (value instanceof Date && !Number.isNaN(value.getTime())) {
+        const label = formatDate(value);
+        return { label, start: value, end: value, sort: value.getTime(), days: 1 };
+      }
+      if (typeof value === "number") {
+        const parsed = XLSX.SSF.parse_date_code(value);
+        if (parsed) {
+          const d = new Date(parsed.y, parsed.m - 1, parsed.d);
+          return { label: formatDate(d), start: d, end: d, sort: d.getTime(), days: 1 };
+        }
+      }
+      const text = String(value).trim();
+      if (!text) return { label: "", start: null, end: null, sort: 0, days: null };
+      const parts = text.split(/\s*(?:~|至|到|—|–|-{2,})\s*/).filter(Boolean);
+      if (parts.length >= 2) {
+        const start = parseSingleDate(parts[0]);
+        const end = parseSingleDate(parts[1]);
+        if (start && end) {
+          const label = `${formatCompactDate(start)}~${formatCompactDate(end)}`;
+          return { label, start, end, sort: start.getTime(), days: Math.max(1, Math.round((end - start) / 86400000) + 1) };
+        }
+      }
+      const single = parseSingleDate(text);
+      if (single) return { label: formatDate(single), start: single, end: single, sort: single.getTime(), days: 1 };
+      return { label: text, start: null, end: null, sort: 0, days: null };
+    }
+
+    function parseSingleDate(value) {
+      if (value instanceof Date && !Number.isNaN(value.getTime())) return value;
+      const text = String(value).trim();
+      if (!text) return null;
+      if (/^\d{5}$/.test(text)) {
+        const parsed = XLSX.SSF.parse_date_code(Number(text));
+        if (parsed) return new Date(parsed.y, parsed.m - 1, parsed.d);
+      }
+      const normalized = text.replace(/[年月./]/g, "-").replace(/日/g, "").replace(/\s+/g, "");
+      const compact = normalized.match(/^(\d{4})(\d{2})(\d{2})$/);
+      if (compact) return new Date(Number(compact[1]), Number(compact[2]) - 1, Number(compact[3]));
+      const standard = normalized.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+      if (standard) return new Date(Number(standard[1]), Number(standard[2]) - 1, Number(standard[3]));
+      return null;
+    }
+
+    function parseNumber(value, kind = "number") {
+      if (value === null || value === undefined || value === "") return null;
+      if (typeof value === "number") return normalizeNumber(value, kind, false);
+      let text = String(value).trim();
+      if (!text || ["-", "--", "—", "null", "NULL", "NaN", "无", "暂无"].includes(text)) return null;
+      const hasPercent = text.includes("%");
+      text = text.replace(/,/g, "").replace(/%/g, "").replace(/[￥¥元]/g, "").replace(/\s+/g, "");
+      const num = Number(text);
+      if (!Number.isFinite(num)) return null;
+      return normalizeNumber(num, kind, hasPercent);
+    }
+
+    function normalizeNumber(num, kind, hasPercent) {
+      if (kind === "rate") {
+        if (hasPercent) return num / 100;
+        if (num > 1 && num <= 100) return num / 100;
+        return num;
+      }
+      if (kind === "roi") {
+        if (hasPercent) return num / 100;
+        if (num > 10 && num <= 1000) return num / 100;
+        return num;
+      }
+      return num;
+    }
+
+    function costToYuan(value, field, grossCostRaw) {
+      if (!isFiniteNumber(value)) return null;
+      const mode = costMode.value;
+      if (mode === "triMilli" && field === "triCost") return value / 100000;
+      if (mode === "preferGross" && field === "triCost") {
+        if (isFiniteNumber(grossCostRaw) && grossCostRaw > 0) return value;
+        if (Math.abs(value) >= 100000) return value / 100000;
+        return value;
+      }
+      return value;
+    }
+
+    function normalizeHeader(value) {
+      return String(value ?? "")
+        .replace(/\s+/g, "")
+        .replace(/[：:]/g, "")
+        .replace(/（/g, "(")
+        .replace(/）/g, ")")
+        .replace(/_/g, "")
+        .trim()
+        .toLowerCase();
+    }
+
+    function cleanText(value) { return value === null || value === undefined ? "" : String(value).trim(); }
+    function groupBy(array, getter) {
+      const map = new Map();
+      array.forEach(item => {
+        const key = getter(item);
+        if (!map.has(key)) map.set(key, []);
+        map.get(key).push(item);
+      });
+      return map;
+    }
+    function unique(array) { return Array.from(new Set(array.filter(value => value !== null && value !== undefined && value !== ""))); }
+    function hasPositive(values) { return values.some(value => isFiniteNumber(value) && value > 0); }
+    function isFiniteNumber(value) { return value !== null && value !== undefined && Number.isFinite(Number(value)); }
+    function sum(values) { return values.filter(isFiniteNumber).reduce((acc, value) => acc + Number(value), 0); }
+    function average(values) { const valid = values.filter(isFiniteNumber).map(Number); return valid.length ? sum(valid) / valid.length : null; }
+    function standardDeviation(values) { const valid = values.filter(isFiniteNumber).map(Number); if (valid.length < 2) return 0; const avg = average(valid); return Math.sqrt(valid.reduce((acc, value) => acc + Math.pow(value - avg, 2), 0) / (valid.length - 1)); }
+    function weightedAverage(values, weights) {
+      let numerator = 0, denominator = 0;
+      values.forEach((value, index) => {
+        const weight = isFiniteNumber(weights[index]) ? Number(weights[index]) : 1;
+        if (isFiniteNumber(value) && weight > 0) { numerator += Number(value) * weight; denominator += weight; }
+      });
+      return denominator ? numerator / denominator : null;
+    }
+    function calcRate(numerator, denominator, fallback = null) {
+      if (isFiniteNumber(numerator) && isFiniteNumber(denominator) && Number(denominator) > 0) return Number(numerator) / Number(denominator);
+      return isFiniteNumber(fallback) ? Number(fallback) : null;
+    }
+    function firstValid(...values) { for (const value of values) if (isFiniteNumber(value)) return Number(value); return null; }
+    function firstValidPositive(...values) { for (const value of values) if (isFiniteNumber(value) && Number(value) > 0) return Number(value); return 0; }
+    function minDate(values) { const valid = values.filter(date => date instanceof Date && !Number.isNaN(date.getTime())); return valid.length ? new Date(Math.min(...valid.map(date => date.getTime()))) : null; }
+    function maxDate(values) { const valid = values.filter(date => date instanceof Date && !Number.isNaN(date.getTime())); return valid.length ? new Date(Math.max(...valid.map(date => date.getTime()))) : null; }
+    function mostFrequent(values) {
+      const counts = new Map();
+      values.filter(Boolean).forEach(value => counts.set(value, (counts.get(value) || 0) + 1));
+      return Array.from(counts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || "";
+    }
+    function maxBy(array, getter) { return array.reduce((best, item) => getter(item) > getter(best) ? item : best, array[0]); }
+    function minBy(array, getter) { return array.reduce((best, item) => getter(item) < getter(best) ? item : best, array[0]); }
+    function linearRegressionSlope(values) {
+      const y = values.filter(isFiniteNumber).map(Number);
+      const n = y.length;
+      if (n < 2) return 0;
+      const xAvg = (n - 1) / 2;
+      const yAvg = average(y);
+      let numerator = 0, denominator = 0;
+      y.forEach((value, index) => { numerator += (index - xAvg) * (value - yAvg); denominator += Math.pow(index - xAvg, 2); });
+      return denominator ? numerator / denominator : 0;
+    }
+    function correlation(xValues, yValues) {
+      const pairs = [];
+      xValues.forEach((x, index) => { const y = yValues[index]; if (isFiniteNumber(x) && isFiniteNumber(y)) pairs.push([Number(x), Number(y)]); });
+      if (pairs.length < 3) return null;
+      const xs = pairs.map(p => p[0]);
+      const ys = pairs.map(p => p[1]);
+      const xAvg = average(xs), yAvg = average(ys);
+      let numerator = 0, xDen = 0, yDen = 0;
+      pairs.forEach(([x, y]) => { numerator += (x - xAvg) * (y - yAvg); xDen += Math.pow(x - xAvg, 2); yDen += Math.pow(y - yAvg, 2); });
+      const den = Math.sqrt(xDen * yDen);
+      return den ? numerator / den : null;
+    }
+    function toFixedOrNull(value, digits = 2) { return isFiniteNumber(value) ? Number(Number(value).toFixed(digits)) : null; }
+    function fieldLabel(field) {
+      const labels = { period: "日期", accountName: "账号名称", impressions: "展示量", clicks: "点击量", hybridRoi24: "激活24小时内混合变现ROI" };
+      return labels[field] || field;
+    }
+    function formatDate(date) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; }
+    function formatCompactDate(date) { return `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, "0")}${String(date.getDate()).padStart(2, "0")}`; }
+    function formatInteger(value) { return isFiniteNumber(value) ? Math.round(Number(value)).toLocaleString("zh-CN") : "—"; }
+    function formatNumber(value, digits = 4) { return isFiniteNumber(value) ? Number(value).toFixed(digits) : "—"; }
+    function formatMoney(value) { return isFiniteNumber(value) ? `¥${Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}` : "—"; }
+    function formatPercent(value) { return isFiniteNumber(value) ? `${(Number(value) * 100).toFixed(2)}%` : "—"; }
+    function formatRatio(value) { return isFiniteNumber(value) ? Number(value).toFixed(2) : "—"; }
+    function shortLabel(text, max = 16) { const value = String(text || ""); return value.length > max ? value.slice(0, max - 1) + "…" : value; }
+    function safe(value) {
+      if (value === null || value === undefined) return "";
+      return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+    function sanitizeFileName(value) { return String(value || "报告").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 80); }
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+    function setStatus(text) { statusBox.textContent = text; }
+  </script>
+</body>
+</html>
